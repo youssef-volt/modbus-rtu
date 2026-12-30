@@ -1,0 +1,60 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-24.04
+    container:
+      image: ros:jazzy-ros-base
+      options: --user root
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: install the toolchain
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends cmake g++ make git ca-certificates
+          rm -rf /var/lib/apt/lists/*
+
+      - name: configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+
+      - name: build
+        run: cmake --build build -j"$(nproc)"
+
+      - name: test
+        run: cd build && ctest --output-on-failure
+
+      - name: the client against its own slave over a pseudo-terminal
+        run: ./build/modbus-rtu --simulate | tee /tmp/simulate.txt
+
+      - name: the run reports no failures, one exception and a working CRC
+        run: |
+          grep -q 'failures=0' /tmp/simulate.txt
+          grep -q 'exceptions=1' /tmp/simulate.txt
+          grep -q 'crc_check=self-ok' /tmp/simulate.txt
+          grep -q 'slave now holds 1234' /tmp/simulate.txt
+
+      - name: a device that is not there is an error, not a hang
+        run: |
+          set +e
+          timeout 10 ./build/modbus-rtu --device /dev/does-not-exist --read holding --start 0 --count 1 > /tmp/nodev.txt 2>&1
+          code=$?
+          set -e
+          cat /tmp/nodev.txt
+          test "$code" -eq 2 || { echo "expected exit 2, got $code"; exit 1; }
+          grep -q "cannot open" /tmp/nodev.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: run-output
+          path: |
+            /tmp/simulate.txt
+            /tmp/nodev.txt
